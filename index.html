@@ -38,6 +38,9 @@ button:disabled{opacity:.45;cursor:not-allowed}
 #die.ready{border-color:var(--acc);animation:pl .6s infinite alternate}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#222;color:#fff;padding:8px 16px;border-radius:20px;z-index:99}
 small{opacity:.75}
+#netlog{font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;max-height:180px;overflow:auto;white-space:pre-wrap;margin:0}
+#netlog .bad{color:#e53935;font-weight:700}#netlog .ok{color:#43a047;font-weight:700}
+#errbox{border-color:#e53935;border-width:2px}
 </style></head>
 <body><main>
 <h1>🎲 Ludo</h1>
@@ -76,14 +79,42 @@ small{opacity:.75}
   <div id="roll"><div id="die" title="Roll">🎲</div></div>
 </section>
 </main>
+<main style="padding-top:0"><div class="card hide" id="errbox"><b id="errtitle"></b><div id="errtext" style="margin-top:4px"></div></div>
+<div class="card hide" id="logcard"><div class="row" style="justify-content:space-between;margin:0 0 6px"><b>Connection log</b><button class="alt" id="bClrLog" style="padding:4px 10px">Clear</button></div><pre id="netlog"></pre></div></main>
 <div id="toast" class="hide"></div>
 
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+(function load(urls,i){if(i>=urls.length){window.peerLoadFailed=true;window.onPeerReady&&onPeerReady();return}
+  const s=document.createElement('script');s.src=urls[i];
+  s.onload=()=>{window.onPeerReady&&onPeerReady()};s.onerror=()=>load(urls,i+1);document.head.appendChild(s)
+})(['https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js','https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'],0);
+</script>
 <script>
 /* ============ ONLINE PLAY: PeerJS (browser-to-browser, no account or setup) ============
    The host's browser keeps the game; friends connect straight to it.
    PFX keeps room ids unique on the free public PeerJS server. */
 const PFX='ludo-q7x2-';
+const PEER_OPTS={debug:1,config:{iceServers:[
+  {urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']},
+  {urls:['turn:eu-0.turn.peerjs.com:3478','turn:us-0.turn.peerjs.com:3478'],username:'peerjs',credential:'peerjsp'}]}};
+/* ---------- connection log + clear errors ---------- */
+function ts(){const d=new Date();return d.toTimeString().slice(0,8)}
+function log(t,cls){const el=document.getElementById('netlog');document.getElementById('logcard').classList.remove('hide');
+  const line=document.createElement('div');if(cls)line.className=cls;line.textContent=ts()+'  '+t;el.appendChild(line);el.scrollTop=el.scrollHeight;console.log('[net]',t)}
+function showErr(title,text){document.getElementById('errtitle').textContent='⚠ '+title;document.getElementById('errtext').textContent=text;
+  document.getElementById('errbox').classList.remove('hide');log('ERROR: '+title+' — '+text,'bad');window.scrollTo({top:document.body.scrollHeight,behavior:'smooth'})}
+function clearErr(){document.getElementById('errbox').classList.add('hide')}
+function explain(e,code){const t=e&&e.type||'unknown';const m={
+  'browser-incompatible':['Browser not supported','This browser cannot do online play (WebRTC missing). Open the page in Chrome, Edge, Firefox or Safari — not inside WhatsApp/Instagram/Facebook in-app browsers.'],
+  'peer-unavailable':['Room not found','No open room with code '+code+'. Check the code, and make sure the host still has the game open on the lobby screen (the room disappears if the host closes or refreshes the tab).'],
+  'network':['Cannot reach the online server','Your internet connection, a firewall, VPN or ad-blocker is blocking the PeerJS server (0.peerjs.com). Try another network or turn off the blocker.'],
+  'server-error':['Online server error','The free PeerJS server did not respond. Wait a minute and try again.'],
+  'socket-error':['Lost connection to the online server','Check your internet connection and try again.'],
+  'socket-closed':['Lost connection to the online server','Check your internet connection and try again.'],
+  'webrtc':['Direct connection failed','The two devices could not link up. Strict networks (office/school Wi-Fi, some mobile data) block this. Try both players on normal home Wi-Fi, or let the other player host.'],
+  'disconnected':['Disconnected from the online server','Check your internet connection.'],
+  'unavailable-id':['Room code clash','Try creating the room again.']}[t];
+  return m||['Connection problem ('+t+')',(e&&e.message)||'Unknown error']}
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const COL=['Red','Green','Yellow','Blue'],HEX=['#e53935','#43a047','#f9a825','#1e88e5'];
@@ -233,8 +264,14 @@ $('bBots').onclick=()=>{
   const s=fresh(seats,'play');s.turn=0;commit(s);
 };
 function norm(d){d.mv=d.mv||[];d.seats.forEach(x=>{x.uid=x.uid||null;x.name=x.name||''});d.msg=d.msg||'';return d}
-function startPeer(id){return new Promise((res,rej)=>{const p=id?new Peer(id):new Peer();
-  p.on('open',()=>res(p));p.on('error',e=>rej(e))})}
+function startPeer(id){return new Promise((res,rej)=>{let p;
+  try{p=id?new Peer(id,PEER_OPTS):new Peer(PEER_OPTS)}catch(e){return rej({type:'browser-incompatible',message:String(e)})}
+  const to=setTimeout(()=>{try{p.destroy()}catch(e){};rej({type:'network',message:'timed out'})},12000);
+  p.on('open',()=>{clearTimeout(to);res(p)});p.on('error',e=>{clearTimeout(to);rej(e)})})}
+function preflight(){
+  if(window.peerLoadFailed||!window.Peer){showErr('Online library did not load','The page could not download PeerJS from unpkg.com / jsdelivr.net. Check your internet, disable ad-blockers, and open the page in a normal browser (some previews block outside scripts).');return false}
+  if(!window.RTCPeerConnection){showErr(...explain({type:'browser-incompatible'}));return false}
+  return true}
 
 /* host side */
 function hostMsg(conn,m){
@@ -255,43 +292,56 @@ function hostDrop(conn){
   if(i>=0){const s=cl();s.seats[i]={t:'h',uid:null,name:''};commit(s)}
 }
 $('bCreate').onclick=async()=>{
-  if(!window.Peer)return toast('Online library failed to load');
-  me.name=myName();leave();toast('Creating room…');
+  clearErr();if(!preflight())return;
+  me.name=myName();leave();$('bCreate').disabled=true;log('Connecting to the online server…');
   const L='ABCDEFGHJKLMNPQRSTUVWXYZ';let p=null,code;
   for(let k=0;k<5&&!p;k++){code=Array.from({length:4},()=>L[Math.floor(Math.random()*L.length)]).join('');
-    try{p=await startPeer(PFX+code)}catch(e){if(e.type!='unavailable-id')return toast('Could not reach the online server')}}
-  if(!p)return toast('Could not create room');
+    try{p=await startPeer(PFX+code)}catch(e){if(e.type!='unavailable-id'){$('bCreate').disabled=false;return showErr(...explain(e))}}}
+  $('bCreate').disabled=false;
+  if(!p)return showErr('Could not create room','Try again.');
+  log('Room '+code+' created. Waiting for friends to join…','ok');
   peer=p;mode='online';amHost=true;roomCode=code;conns=[];
   p.on('connection',conn=>{
-    conn.on('open',()=>conns.push(conn));
-    conn.on('data',m=>hostMsg(conn,m));
-    conn.on('close',()=>hostDrop(conn));conn.on('error',()=>hostDrop(conn));
+    log('A player is connecting…');
+    const ot=setTimeout(()=>{if(!conn.open)log('A player tried to join but the direct link could not be made (network blocking). They should try another network, or you could host from a different network.','bad')},15000);
+    conn.on('open',()=>{clearTimeout(ot);conns.push(conn);log('Player connected','ok')});
+    conn.on('data',m=>{if(m&&m.t=='join')log((m.name||'Player')+' joined');hostMsg(conn,m)});
+    conn.on('close',()=>{log('A player disconnected');hostDrop(conn)});
+    conn.on('error',e=>{log('Player connection error: '+(e&&e.type||e),'bad');hostDrop(conn)});
   });
-  p.on('disconnected',()=>{if(peer===p&&!p.destroyed)p.reconnect()});
+  p.on('error',e=>{if(peer!==p)return;const [a,b]=explain(e);showErr(a,b)});
+  p.on('disconnected',()=>{if(peer===p&&!p.destroyed){log('Lost the online server, reconnecting… (players already connected keep playing)','bad');p.reconnect()}});
   commit(fresh([{t:'h',uid:me.uid,name:me.name},{t:'h',uid:null,name:''},{t:'b',uid:null,name:'Bot'},{t:'b',uid:null,name:'Bot'}],'lobby'));
 };
 
 /* guest side */
 $('bJoin').onclick=async()=>{
-  if(!window.Peer)return toast('Online library failed to load');
-  me.name=myName();const code=$('code').value.trim().toUpperCase();if(code.length!=4)return toast('Enter the 4-letter code');
-  leave();toast('Connecting…');
-  let p;try{p=await startPeer()}catch(e){return toast('Could not reach the online server')}
+  clearErr();if(!preflight())return;
+  me.name=myName();const code=$('code').value.trim().toUpperCase();if(!/^[A-Z]{4}$/.test(code))return showErr('Invalid code','Enter the 4-letter room code shown on the host\'s screen.');
+  leave();$('bJoin').disabled=true;log('Connecting to the online server…');
+  let p;try{p=await startPeer()}catch(e){$('bJoin').disabled=false;return showErr(...explain(e,code))}
+  $('bJoin').disabled=false;log('Server OK. Looking for room '+code+'…');
   peer=p;mode='online';amHost=false;roomCode=code;
   const c=p.connect(PFX+code,{reliable:true});hostConn=c;
-  const fail=t=>{if(hostConn===c){toast(t);leave()}};
-  const to=setTimeout(()=>{if(!S)fail('Room not found or could not connect')},15000);
-  p.on('error',e=>{if(e.type=='peer-unavailable')fail('Room not found')});
-  c.on('open',()=>c.send({t:'join',uid:me.uid,name:me.name}));
+  const fail=(a,b)=>{if(hostConn===c){clearInterval(iw);leave();showErr(a,b)}};
+  let last='',found=false;
+  const iw=setInterval(()=>{const pc=c.peerConnection;if(!pc)return;const st=pc.iceConnectionState;
+    if(st!=last){last=st;if(!found){found=true;log('Room found. Making a direct link to the host…')}log('Link status: '+st,st=='failed'?'bad':st=='connected'||st=='completed'?'ok':'');
+      if(st=='failed')fail(...explain({type:'webrtc'}))}},300);
+  const to=setTimeout(()=>{if(!S)fail(...(found?explain({type:'webrtc'}):['No reply from room '+code,'The room may not exist, or the host\'s network is blocking connections. Check the code and that the host is on the lobby screen.']))},20000);
+  p.on('error',e=>{if(peer!==p)return;fail(...explain(e,code))});
+  c.on('open',()=>{log('Connected to host','ok');c.send({t:'join',uid:me.uid,name:me.name})});
+  c.on('error',e=>fail(...explain({type:'webrtc',message:String(e)})));
   c.on('data',m=>{if(!m)return;
-    if(m.t=='state'&&m.s){clearTimeout(to);onState(m.s)}
-    else if(m.t=='full')fail('Room is full');
+    if(m.t=='state'&&m.s){if(!S)log('Joined room '+code,'ok');clearTimeout(to);clearInterval(iw);onState(m.s)}
+    else if(m.t=='full')fail('Room is full','All player seats are taken. Ask the host to set a seat to "Open seat".');
     else if(m.t=='started')toast('Game already started — watching');});
-  c.on('close',()=>fail('Host left the game'));
+  c.on('close',()=>fail('Host left the game','The host closed or refreshed their page, or lost internet. The game ends when the host leaves.'));
 };
+window.onPeerReady=()=>{menuState();if(window.Peer)log('Online library loaded','ok');else showErr('Online library did not load','Could not download PeerJS from unpkg.com or jsdelivr.net. Check your internet or ad-blocker, and open the page in a normal browser.')};
+$('bClrLog').onclick=()=>{$('netlog').innerHTML='';clearErr()};
 function menuState(){const ok=!!window.Peer;$('bCreate').disabled=$('bJoin').disabled=!ok;
-  $('onl').textContent=ok?'Create a room and share the 4-letter code. Friends open this same page and join with it. Keep the host tab open during the game.':'Online play could not load (check your internet). Bot games still work.'}
+  $('onl').textContent=ok?'Create a room and share the 4-letter code. Friends open this same page and join with it. Keep the host tab open during the game.':(window.peerLoadFailed?'Online play could not load (see the error below). Bot games still work.':'Loading online play…')}
 menuState();
 </script>
 </body></html>
-
